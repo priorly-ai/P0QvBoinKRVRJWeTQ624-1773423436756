@@ -1,0 +1,16 @@
+{
+  "name": "vetting-pipeline",
+  "version": "1.0.0",
+  "description": "Nextdev Vetting Pipeline Challenge",
+  "main": "src/vettingPipeline.js",
+  "scripts": {
+    "test": "jest"
+  },
+  "jest": {
+    "testEnvironment": "node",
+    "collectCoverage": false
+  },
+  "devDependencies": {
+    "jest": "^29.5.0"
+  }
+}
