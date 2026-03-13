@@ -23,7 +23,27 @@ class VettingPipeline {
    * @returns {number} candidateId
    */
   registerCandidate(candidate) {
-    throw new Error('Not implemented: registerCandidate');
+    // see if we already have this person
+    let match = this.candidates.find(item => item.email === candidate.email);
+
+    if (match) {
+      // update their info, keep the existing id
+      match.name = candidate.name;
+      match.skills = candidate.skills;
+      match.rate = candidate.rate;
+      match.maxHours = candidate.maxHours;
+      return match.id;
+    }
+
+    // new user
+    let newId = this.nextId++;
+    this.candidates.push({
+      id: newId,
+      ...candidate,
+      stage: 'linkedin' // starting point
+    });
+
+    return newId;
   }
 
   /**
@@ -37,7 +57,26 @@ class VettingPipeline {
    * @returns {Object} { candidateId, stage, score, recorded: true }
    */
   recordScore(candidateId, stage, score) {
-    throw new Error('Not implemented: recordScore');
+    let cand = this.candidates.find(x => x.id === candidateId);
+    if (!cand) throw new Error("Candidate not found");
+
+    let validStages = ['linkedin', 'technical', 'interview'];
+    if (!validStages.includes(stage)) throw new Error("Invalid stage");
+    if (typeof score !== 'number' || score < 0 || score > 100) {
+      throw new Error("Invalid score");
+    }
+
+    // init scores map if needed
+    if (!this.scores[candidateId]) {
+      this.scores[candidateId] = {};
+    }
+    if (!this.scores[candidateId][stage]) {
+      this.scores[candidateId][stage] = [];
+    }
+
+    this.scores[candidateId][stage].push(score);
+
+    return { candidateId, stage, score, recorded: true };
   }
 
   /**
@@ -49,7 +88,33 @@ class VettingPipeline {
    * @returns {string} The new stage name
    */
   advanceStage(candidateId) {
-    throw new Error('Not implemented: advanceStage');
+    let person = this.candidates.find(x => x.id === candidateId);
+    if (!person) throw new Error("Candidate not found");
+
+    let curr = person.stage;
+    if (curr === 'vetted') throw new Error("Candidate already vetted");
+
+    let s = this.scores[candidateId] && this.scores[candidateId][curr];
+    if (!s || s.length === 0) {
+      throw new Error("No scores yet for this stage");
+    }
+
+    let sum = 0;
+    for (let i = 0; i < s.length; i++) {
+      sum += s[i];
+    }
+    let average = sum / s.length;
+
+    if (average < this.passingScore) {
+      throw new Error("Not passing");
+    }
+
+    // move to the next stage
+    if (curr === 'linkedin') person.stage = 'technical';
+    else if (curr === 'technical') person.stage = 'interview';
+    else if (curr === 'interview') person.stage = 'vetted';
+
+    return person.stage;
   }
 
   /**
@@ -63,7 +128,32 @@ class VettingPipeline {
    * @returns {number} Weighted score
    */
   calculateVettingScore(candidateId) {
-    throw new Error('Not implemented: calculateVettingScore');
+    let candScores = this.scores[candidateId];
+    if (!candScores) return 0;
+
+    let weights = { linkedin: 0.2, technical: 0.5, interview: 0.3 };
+    let activeWeight = 0;
+    let computedAvgs = {};
+
+    for (let stg in weights) {
+      let scoresList = candScores[stg];
+      if (scoresList && scoresList.length > 0) {
+        activeWeight += weights[stg];
+
+        let total = scoresList.reduce((acc, val) => acc + val, 0);
+        computedAvgs[stg] = total / scoresList.length;
+      }
+    }
+
+    if (activeWeight === 0) return 0;
+
+    let result = 0;
+    for (let stg in computedAvgs) {
+      let adjWeight = weights[stg] / activeWeight;
+      result += computedAvgs[stg] * adjWeight;
+    }
+
+    return parseFloat(result.toFixed(2));
   }
 
   /**
@@ -76,7 +166,46 @@ class VettingPipeline {
    * @returns {Object} { matched, score, details }
    */
   matchToRole(candidateId, role) {
-    throw new Error('Not implemented: matchToRole');
+    let user = this.candidates.find(u => u.id === candidateId);
+    if (!user) return { matched: false, score: 0, details: {} };
+
+    let isVetted = user.stage === 'vetted';
+
+    // figure out skills match
+    let required = role.requiredSkills || [];
+    let overlap = 0;
+    required.forEach(skill => {
+      if (user.skills && user.skills.includes(skill)) {
+        overlap++;
+      }
+    });
+
+    let skillCov = required.length === 0 ? 1 : overlap / required.length;
+
+    let fitsBudget = user.rate === 'negotiable' || user.rate <= role.budget;
+
+    // calculate availability
+    let comms = this.commitments[candidateId] || [];
+    let takenHrs = 0;
+    for (let c of comms) takenHrs += c.hours;
+
+    let freeHrs = (user.maxHours || 0) - takenHrs;
+    let enoughTime = freeHrs >= role.hoursNeeded;
+
+    let isMatch = isVetted && (skillCov >= 0.7) && fitsBudget && enoughTime;
+    let finalScore = this.calculateVettingScore(candidateId);
+
+    return {
+      matched: isMatch,
+      score: finalScore,
+      details: {
+        isVetted,
+        skillCoverage: skillCov,
+        budgetOk: fitsBudget,
+        availableHours: freeHrs,
+        hoursOk: enoughTime
+      }
+    };
   }
 
   /**
@@ -87,7 +216,25 @@ class VettingPipeline {
    * @returns {Array} [{ id, name, score }]
    */
   getLeaderboard(stage) {
-    throw new Error('Not implemented: getLeaderboard');
+    let board = [];
+
+    for (let person of this.candidates) {
+      let myScores = this.scores[person.id] ? this.scores[person.id][stage] : null;
+
+      if (myScores && myScores.length > 0) {
+        let sum = 0;
+        myScores.forEach(s => { sum += s; });
+        let avg = sum / myScores.length;
+
+        if (avg >= this.passingScore) {
+          board.push({ id: person.id, name: person.name, score: avg });
+        }
+      }
+    }
+
+    // sort highest to lowest
+    board.sort((first, second) => second.score - first.score);
+    return board;
   }
 
   /**
